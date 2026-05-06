@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="cs">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Weather Radar</title>
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    />
+    <style>
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body,
+      #map {
+        width: 100%;
+        height: 100%;
+      }
+
+      #controls {
+        position: absolute;
+        bottom: 30px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 1000;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        background: rgba(0, 0, 0, 0.7);
+        padding: 8px 16px;
+        border-radius: 30px;
+        backdrop-filter: blur(6px);
+        color: #fff;
+        font-family: sans-serif;
+        font-size: 0.82rem;
+        user-select: none;
+        white-space: nowrap;
+      }
+
+      #btn-play {
+        background: none;
+        border: none;
+        color: #fff;
+        font-size: 1.3rem;
+        cursor: pointer;
+        line-height: 1;
+        padding: 0 4px;
+      }
+
+      #timeline {
+        width: 220px;
+        accent-color: #1a73e8;
+        cursor: pointer;
+      }
+
+      #time-label {
+        min-width: 110px;
+        text-align: center;
+        color: #aef;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="map"></div>
+
+    <div id="controls">
+      <button id="btn-play" title="Přehrát/Pozastavit">▶</button>
+      <input type="range" id="timeline" min="0" value="0" step="1" />
+      <span id="time-label">načítám…</span>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+      const map = L.map("map", { zoomControl: true }).setView([49.8, 15.5], 7);
+
+      L.tileLayer(
+        "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+        {
+          attribution:
+            '&copy; <a href="https://carto.com/">CARTO</a> | &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+          maxZoom: 19,
+        },
+      ).addTo(map);
+
+      // ── Globální oblačnost – OpenWeatherMap (číselný model, celý svět) ──
+      const OWM_KEY = "c6e682fcff8fb0ce45eda36cc2cfc255";
+      L.tileLayer(
+        `https://tile.openweathermap.org/map/clouds_new/{z}/{x}/{y}.png?appid=${OWM_KEY}`,
+        {
+          opacity: 0.6,
+          maxZoom: 19,
+          keepBuffer: 4,
+          updateWhenZooming: false,
+          attribution:
+            '&copy; <a href="https://openweathermap.org/">OpenWeatherMap</a>',
+        },
+      ).addTo(map);
+
+      // ── RainViewer – animovaný radar (srážky tam kde jsou stanice) ──
+      const COLOR_SCHEME = 2;
+      const SMOOTH = 1;
+      const SNOW = 1;
+      const RADAR_OPACITY = 0.9;
+
+      let radarFrames = [];
+      let radarLayers = [];
+      let currentIdx = 0;
+      let playing = false;
+      let timer = null;
+
+      const timeline = document.getElementById("timeline");
+      const timeLabel = document.getElementById("time-label");
+      const btnPlay = document.getElementById("btn-play");
+
+      function radarTileUrl(path) {
+        return `https://tilecache.rainviewer.com${path}/256/{z}/{x}/{y}/${COLOR_SCHEME}/${SMOOTH}_${SNOW}.png`;
+      }
+
+      function makeTileLayer(url, opacity) {
+        return L.tileLayer(url, {
+          opacity,
+          maxZoom: 19,
+          keepBuffer: 6,
+          updateWhenZooming: false,
+          attribution:
+            '&copy; <a href="https://www.rainviewer.com/">RainViewer</a>',
+        });
+      }
+
+      function setLabel(idx) {
+        const d = new Date(radarFrames[idx].time * 1000);
+        timeLabel.textContent =
+          d.toLocaleTimeString("cs-CZ", {
+            hour: "2-digit",
+            minute: "2-digit",
+          }) +
+          " " +
+          d.toLocaleDateString("cs-CZ", { day: "2-digit", month: "2-digit" });
+        timeline.value = idx;
+      }
+
+      function showFrame(idx) {
+        if (!radarFrames.length) return;
+        const prev = currentIdx;
+        currentIdx = (idx + radarFrames.length) % radarFrames.length;
+        if (prev !== currentIdx) radarLayers[prev].setOpacity(0);
+        radarLayers[currentIdx].setOpacity(RADAR_OPACITY);
+        setLabel(currentIdx);
+      }
+
+      function startPlay() {
+        playing = true;
+        btnPlay.textContent = "⏸";
+        timer = setInterval(() => showFrame(currentIdx + 1), 600);
+      }
+
+      function stopPlay() {
+        playing = false;
+        btnPlay.textContent = "▶";
+        clearInterval(timer);
+      }
+
+      btnPlay.addEventListener("click", () =>
+        playing ? stopPlay() : startPlay(),
+      );
+      timeline.addEventListener("input", () => {
+        stopPlay();
+        showFrame(+timeline.value);
+      });
+
+      fetch("https://api.rainviewer.com/public/weather-maps.json")
+        .then((r) => r.json())
+        .then((data) => {
+          radarFrames = [...data.radar.past, ...(data.radar.nowcast || [])];
+
+          radarLayers = radarFrames.map((f) =>
+            makeTileLayer(radarTileUrl(f.path), 0).addTo(map),
+          );
+
+          timeline.max = radarFrames.length - 1;
+          currentIdx = radarFrames.length - 1;
+          radarLayers[currentIdx].setOpacity(RADAR_OPACITY);
+          setLabel(currentIdx);
+          startPlay();
+        })
+        .catch(() => {
+          timeLabel.textContent = "Chyba načítání";
+        });
+    </script>
+  </body>
+</html>
